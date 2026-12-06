@@ -1,0 +1,337 @@
+/* ===============================================================
+   RICH VISUAL BLOCKS (Workflow, Sticky Notes, Compare, Mermaid)
+   =============================================================== */
+.vb-container,
+.vb-container * {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  box-sizing: border-box;
+}
+
+.vb-container {
+  width: 100%;
+  margin: 0.85rem 0;
+  padding: 1.1rem;
+  border-radius: var(--radius-lg);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-soft);
+  overflow-x: hidden;
+}
+
+.vb-header-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 0.9rem;
+  letter-spacing: 0.01em;
+}
+
+/* ── Workflow Cards ────────────────────────────────────────── */
+.vb-workflow-track {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.vb-workflow-node-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+
+.vb-connector {
+  width: 2.5px;
+  height: 22px;
+  background: var(--accent);
+  opacity: 0.8;
+}
+
+.vb-connector.tone-slate { background: #60a5fa; }
+.vb-connector.tone-amber { background: #f59e0b; }
+
+.vb-workflow-card {
+  width: min(440px, 100%);
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-tertiary);
+  overflow: hidden;
+  transition: transform var(--transition-fast), border-color var(--transition-fast);
+}
+
+.vb-workflow-card:hover { transform: translateY(-1px); }
+
+.vb-workflow-card.tone-slate {
+  border-color: rgba(96, 165, 250, 0.65);
+  background: rgba(30, 58, 95, 0.48);
+}
+
+.vb-workflow-card.tone-teal {
+  border-color: rgba(87, 205, 184, 0.68);
+  background: rgba(18, 54, 49, 0.78);
+}
+
+.vb-workflow-card.tone-amber {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(82, 56, 16, 0.44);
+}
+
+body.light-mode .vb-workflow-card.tone-slate { background: rgba(219, 234, 254, 0.8); }
+body.light-mode .vb-workflow-card.tone-teal { background: rgba(204, 251, 241, 0.85); }
+body.light-mode .vb-workflow-card.tone-amber { background: rgba(254, 243, 199, 0.85); }
+
+.vb-workflow-card-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 0.72rem 1rem;
+  gap: 0.15rem;
+}
+
+.vb-workflow-card.has-body .vb-workflow-card-head {
+  align-items: flex-start;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.16);
+}
+
+body.light-mode .vb-workflow-card.has-body .vb-workflow-card-head {
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.vb-workflow-card-title { font-size: 0.94rem; font-weight: 700; color: var(--text-primary); }
+.vb-workflow-card-sub { font-size: 0.78rem; color: var(--text-secondary); }
+
+.vb-workflow-card-body {
+  padding: 0.7rem 1rem 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+
+.vb-workflow-item { font-size: 0.83rem; color: var(--text-primary); opacity: 0.94; line-height: 1.5; }
+
+/* ── Sticky Notes Board ────────────────────────────────────── */
+.vb-sticky-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.85rem;
+}
+
+.vb-sticky-card {
+  position: relative;
+  min-width: 0;
+  padding: 0.95rem 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  border-top: 3.5px solid var(--accent);
+  background: var(--bg-tertiary);
+  transition: transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.vb-sticky-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-soft);
+}
+
+.vb-sticky-card.color-teal {
+  border-top-color: #2dd4bf;
+  background: rgba(17, 56, 52, 0.72);
+}
+.vb-sticky-card.color-amber {
+  border-top-color: #fbbf24;
+  background: rgba(68, 52, 18, 0.52);
+}
+.vb-sticky-card.color-blue {
+  border-top-color: #60a5fa;
+  background: rgba(25, 48, 82, 0.58);
+}
+.vb-sticky-card.color-rose {
+  border-top-color: #fb7185;
+  background: rgba(74, 28, 42, 0.52);
+}
+
+body.light-mode .vb-sticky-card.color-teal { background: #e6fffa; }
+body.light-mode .vb-sticky-card.color-amber { background: #fef9c3; }
+body.light-mode .vb-sticky-card.color-blue { background: #eff6ff; }
+body.light-mode .vb-sticky-card.color-rose { background: #fff1f2; }
+
+.vb-sticky-pin {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.7;
+  margin-bottom: 0.5rem;
+}
+
+.vb-sticky-card.color-teal .vb-sticky-pin { color: #2dd4bf; }
+.vb-sticky-card.color-amber .vb-sticky-pin { color: #fbbf24; }
+.vb-sticky-card.color-blue .vb-sticky-pin { color: #60a5fa; }
+.vb-sticky-card.color-rose .vb-sticky-pin { color: #fb7185; }
+
+.vb-sticky-title {
+  font-size: 0.87rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 0.35rem;
+}
+
+.vb-sticky-body {
+  font-size: 0.81rem;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+/* ── Comparison Cards ──────────────────────────────────────── */
+.vb-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 0.85rem;
+}
+
+.vb-compare-card {
+  min-width: 0;
+  padding: 1rem 1.05rem;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--border);
+  background: var(--bg-tertiary);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.vb-compare-card.color-teal {
+  border-color: rgba(45, 212, 191, 0.5);
+  background: rgba(17, 56, 52, 0.65);
+}
+.vb-compare-card.color-blue {
+  border-color: rgba(96, 165, 250, 0.5);
+  background: rgba(25, 48, 82, 0.52);
+}
+.vb-compare-card.color-amber {
+  border-color: rgba(251, 191, 36, 0.5);
+  background: rgba(68, 52, 18, 0.48);
+}
+.vb-compare-card.color-violet {
+  border-color: rgba(167, 139, 250, 0.5);
+  background: rgba(49, 34, 82, 0.52);
+}
+
+body.light-mode .vb-compare-card.color-teal { background: #e6fffa; }
+body.light-mode .vb-compare-card.color-blue { background: #eff6ff; }
+body.light-mode .vb-compare-card.color-amber { background: #fef9c3; }
+body.light-mode .vb-compare-card.color-violet { background: #f5f3ff; }
+
+.vb-compare-card.highlighted {
+  box-shadow: 0 0 0 1px rgba(87, 205, 184, 0.35), var(--shadow-soft);
+}
+
+.vb-compare-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.vb-compare-name {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.vb-compare-badge {
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.vb-compare-card.color-blue .vb-compare-badge {
+  background: rgba(96, 165, 250, 0.16);
+  color: #93c5fd;
+  border-color: rgba(96, 165, 250, 0.4);
+}
+.vb-compare-card.color-amber .vb-compare-badge {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fcd34d;
+  border-color: rgba(251, 191, 36, 0.4);
+}
+.vb-compare-card.color-violet .vb-compare-badge {
+  background: rgba(167, 139, 250, 0.16);
+  color: #c4b5fd;
+  border-color: rgba(167, 139, 250, 0.4);
+}
+
+.vb-compare-points {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+/* ── Mermaid Diagram ───────────────────────────────────────── */
+.vb-mermaid-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.6rem;
+}
+
+.vb-mermaid-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
+}
+
+.vb-mermaid-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.vb-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.22rem 0.5rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.vb-tool-btn:hover {
+  background: var(--surface-elevated);
+  color: var(--accent);
+}
+
+.vb-mermaid-svg {
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+}
+
+.vb-mermaid-svg svg {
+  max-width: 100%;
+  height: auto;
+}

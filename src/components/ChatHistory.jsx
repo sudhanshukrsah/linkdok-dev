@@ -9,7 +9,9 @@ import {
   Trash2,
   Bot,
   Pencil,
-  AppWindow
+  AppWindow,
+  SquarePen,
+  Image as ImageIcon
 } from 'lucide-react';
 import './ChatHistory.css';
 
@@ -126,23 +128,15 @@ function ChatHistory({
               </button>
             </div>
 
-            {/* ── Try AI Models button ── */}
+            {/* ── New Chat button ── */}
             <div className="free-chat-entry">
               <button
-                className={`free-chat-btn ${isFreeChat ? 'active' : ''}`}
+                className={`free-chat-btn new-thread-btn ${isFreeChat ? 'active' : ''}`}
                 onClick={onNewFreeChat}
-                title="Chat freely with AI models"
+                title="Start a new chat"
               >
-                <Bot size={16} className="free-chat-icon" />
-                <span className="free-chat-label">
-                  Try{' '}
-                  <span
-                    className="free-chat-model-name"
-                    style={{ opacity: modelVisible ? 1 : 0 }}
-                  >
-                    {FREE_CHAT_MODELS[modelIdx]}
-                  </span>
-                </span>
+                <SquarePen size={15} className="free-chat-icon" />
+                <span className="free-chat-label">New Chat</span>
                 <Plus size={14} className="free-chat-plus" />
               </button>
             </div>
@@ -189,8 +183,11 @@ function ChatHistory({
               {/* Free chat sessions */}
               {freeChatSessions && freeChatSessions.length > 0 && (
                 <div className="chat-group">
-                  <div className="chat-group-label">AI Chats</div>
-                  {freeChatSessions.map(session => (
+                  <div className="chat-group-label">Chats</div>
+                  {freeChatSessions.map(session => {
+                    const isImgThread = /^\/image\b/i.test(session.title || '');
+                    const cleanTitle = (session.title || 'New Chat').replace(/^\/image\s+/i, '');
+                    return (
                     <div
                       key={session.id}
                       className={`chat-item ${activeFreeSession?.id === session.id ? 'active' : ''}`}
@@ -199,8 +196,8 @@ function ChatHistory({
                         className="chat-item-button"
                         onClick={() => onOpenFreeChat(session)}
                       >
-                        <Sparkles size={14} />
-                        <span className="chat-title">{session.title}</span>
+                        {isImgThread ? <ImageIcon size={14} className="chat-row-icon" /> : <MessageSquare size={14} className="chat-row-icon" />}
+                        <span className="chat-title">{cleanTitle}</span>
                       </button>
                       <button
                         className="chat-delete-btn"
@@ -210,7 +207,8 @@ function ChatHistory({
                         <Trash2 size={13} />
                       </button>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 

@@ -604,19 +604,15 @@ export function detectPDFIntent(text) {
   if (!text) return null;
   const t = text.toLowerCase().trim();
 
+  // Never trigger PDF export on questions about capabilities/concepts (e.g. "can you make pdf files?")
+  const isQuestionAboutCapability =
+    /^(can you|could you|do you|are you|will you|what is|what are|how to|how do|why|tell me if)\b/i.test(t) ||
+    /\b(say yes or no|yes or no)\b/i.test(t);
+  if (isQuestionAboutCapability) return null;
+
   const isPDF =
-    t.includes("pdf") ||
-    t.includes("pdf banao") ||
-    t.includes("pdf bana") ||
-    t.includes("pdf do") ||
-    t.includes("pdf chahiye") ||
-    t.includes("pdf nikalo") ||
-    t.includes("save as pdf") ||
-    t.includes("export as pdf") ||
-    t.includes("download pdf") ||
-    (t.includes("export") && (t.includes("document") || t.includes("doc") || t.includes("file"))) ||
-    t.includes("document bana") ||
-    t.includes("document banao");
+    /\b(pdf banao|pdf bana do|pdf bana de|pdf de do|pdf chahiye|pdf nikalo|save as pdf|export as pdf|export pdf|download pdf|make a pdf|make pdf|create a pdf|generate a pdf|convert to pdf|document banao|document bana do)\b/i.test(t) ||
+    (/\bexport\b/i.test(t) && /\b(document|doc|chat|pdf)\b/i.test(t));
 
   if (!isPDF) return null;
 

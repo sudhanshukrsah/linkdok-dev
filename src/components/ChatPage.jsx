@@ -1,11 +1,15 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { Send, Square, Moon, Sun, Copy, Edit2, Check, Trash2, Menu, Paperclip, X, ChevronDown, Image, Sparkles, HelpCircle, Mic, MicOff, Globe2, ExternalLink } from "lucide-react";
+import { Send, Square, Moon, Sun, Copy, Edit2, Check, Trash2, Menu, Paperclip, X, ChevronDown, Image, Sparkles, HelpCircle, Mic, MicOff, Globe2, ExternalLink, Eye, Brain, Code2, FileText, RotateCcw, Download } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import * as pdfjsLib from "pdfjs-dist";
-import { askTutor, AVAILABLE_MODELS } from "../utils/aiTutor";
+import { askTutor } from "../utils/aiTutor";
+import { fetchLiveModels, fetchMediaModels, FALLBACK_MEDIA_MODELS, AUTO_MODEL_OPTION, getHealthTone, formatLatencyBadge } from "../utils/modelRegistryClient";
+import { SLASH_MEDIA_COMMANDS, parseSlashMediaCommand, detectMediaIntent, generateMedia, ASPECT_RATIOS, resolveAspectRatioDimensions } from "../utils/mediaClient";
+import { ImageGenerationLoader } from "./ImageGenerationLoader";
+import { WorkflowBlock, StickyNotesBlock, CompareBlock, MermaidBlock } from "./VisualBlocks";
 import { exportChatToPDF, detectPDFIntent, reformatContentForPDF } from "./ChatExportPDF";
 import "./ChatPage.css";
 
@@ -55,7 +59,7 @@ function CodeBlock({ node, inline, className, children, ...props }) {
   };
 
   if (!inline && (match || code.includes("\n"))) {
-    return (
+    const fallbackCodeBlock = (
       <div className="code-block-wrapper">
         <div className="code-block-header">
           <span className="code-block-lang">{language || "code"}</span>
@@ -82,6 +86,14 @@ function CodeBlock({ node, inline, className, children, ...props }) {
         </SyntaxHighlighter>
       </div>
     );
+
+    const langLower = language.toLowerCase();
+    if (langLower === "workflow") return <WorkflowBlock code={code} fallback={fallbackCodeBlock} />;
+    if (langLower === "sticky") return <StickyNotesBlock code={code} fallback={fallbackCodeBlock} />;
+    if (langLower === "compare") return <CompareBlock code={code} fallback={fallbackCodeBlock} />;
+    if (langLower === "mermaid") return <MermaidBlock code={code} fallback={fallbackCodeBlock} />;
+
+    return fallbackCodeBlock;
   }
   return (
     <code className={`inline-code ${className || ""}`} {...props}>
@@ -114,6 +126,12 @@ function ChatPage({
   const [copiedIndex, setCopiedIndex] = useState(null);
   const [attachments, setAttachments] = useState([]);     // [{name, type:"image"|"text", data, mimeType, preview?}]
   const [selectedModel, setSelectedModel] = useState("auto");
+  const [modelsList, setModelsList] = useState([AUTO_MODEL_OPTION]);
+  const [mediaModels, setMediaModels] = useState(FALLBACK_MEDIA_MODELS);
+  const [selectedImageModel, setSelectedImageModel] = useState(FALLBACK_MEDIA_MODELS.image[0].id);
+  const [selectedAspectRatio, setSelectedAspectRatio] = useState("auto");
+  const [imageModelDropOpen, setImageModelDropOpen] = useState(false);
+  const [aspectDropOpen, setAspectDropOpen] = useState(false);
   const [modelDropOpen, setModelDropOpen] = useState(false);
   const [attachError, setAttachError] = useState("");
   const [voiceError, setVoiceError] = useState("");
@@ -123,6 +141,12 @@ function ChatPage({
   const [rateLimitMsg, setRateLimitMsg] = useState("");
   const [thinkingMode, setThinkingMode] = useState("auto"); // 'auto' | 'on' | 'off'
   const [thinkingContent, setThinkingContent] = useState("");     // live reasoning tokens
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [pendingMediaConfirm, setPendingMediaConfirm] = useState(null);
+  const [mediaProgress, setMediaProgress] = useState(null);
+  const [activeToolStatus, setActiveToolStatus] = useState(null);
+  const isImageMode = /^\/image\b/i.test(input.trim()) || mediaProgress?.type === "image";
+  const attachmentsDisabled = isImageMode;
 
   const messagesEndRef = useRef(null);
   const chatMessagesRef = useRef(null);   // the scrollable container
@@ -132,8 +156,9 @@ function ChatPage({
   const streamAccumRef = useRef("");
   const streamFrameRef = useRef(null);
   const modelDropRef = useRef(null);
+  const imageModelDropRef = useRef(null);
+  const aspectDropRef = useRef(null);
   const rateLimitTimerRef = useRef(null);   // auto-clear the rate-limit banner
-  const clientHitsRef = useRef([]);     // timestamps for client-side soft rate limit
   const userStoppedRef = useRef(false);  // distinguish user-stop from external aborts
   const thinkingAccumRef = useRef("");     // accumulates reasoning_content tokens
   const thinkingFrameRef = useRef(null);
@@ -198,11 +223,17 @@ function ChatPage({
     };
   }, []);
 
-  // Close model dropdown on outside click
+  // Close model dropdowns on outside click
   useEffect(() => {
     const handler = (e) => {
       if (modelDropRef.current && !modelDropRef.current.contains(e.target)) {
         setModelDropOpen(false);
+      }
+      if (imageModelDropRef.current && !imageModelDropRef.current.contains(e.target)) {
+        setImageModelDropOpen(false);
+      }
+      if (aspectDropRef.current && !aspectDropRef.current.contains(e.target)) {
+        setAspectDropOpen(false);
       }
     };
     document.addEventListener("mousedown", handler);
@@ -258,7 +289,17 @@ function ChatPage({
     return { text: fullText, pages: pdf.numPages };
   };
 
+  useEffect(() => {
+    if (attachmentsDisabled && attachments.length > 0) {
+      setAttachments([]);
+    }
+  }, [attachmentsDisabled, attachments.length]);
+
   const processIncomingFiles = useCallback(async (files) => {
+    if (attachmentsDisabled) {
+      setAttachError("Attachments are disabled during image generation.");
+      return;
+    }
     setAttachError("");
     if (!files.length) return;
     let imageCount = attachments.filter(a => a.type === "image").length;
@@ -322,7 +363,7 @@ function ChatPage({
         setAttachError(`${file.name}: unsupported file type`);
       }
     }
-  }, [attachments]);
+  }, [attachments, attachmentsDisabled]);
 
   const handleFileSelect = async (e) => {
     const files = Array.from(e.target.files || []);
@@ -347,7 +388,7 @@ function ChatPage({
   const hasDraggedFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
 
   const handleDragEnter = (e) => {
-    if (!hasDraggedFiles(e)) return;
+    if (attachmentsDisabled || !hasDraggedFiles(e)) return;
     e.preventDefault();
     e.stopPropagation();
     dragDepthRef.current += 1;
@@ -527,6 +568,7 @@ function ChatPage({
     setIsStreaming(true);
     setStreamingContent("");
     setThinkingContent("");
+    setActiveToolStatus(null);
 
     try {
       const response = await askTutor(questionText, resourceContents, {
@@ -541,6 +583,13 @@ function ChatPage({
         appMemory,
         thinkingMode,
         onThinkingChunk,
+        onToolEvent: (ev) => {
+          if (ev?.status === "running") {
+            setActiveToolStatus(ev);
+          } else if (ev?.status === "done") {
+            setActiveToolStatus(null);
+          }
+        },
       });
 
       // Flush any pending rAF batch
@@ -553,8 +602,13 @@ function ChatPage({
         metadata: {
           basedOnResources: response.basedOnResources,
           modelUsed: response.modelUsed,
+          modelLabel: response.modelLabel,
+          routedTier: response.routedTier,
+          hedged: response.hedged,
+          ttftMs: response.ttftMs,
           intent: response.intent,
           webSources: response.webSources,
+          media: response.media,
         },
       };
     } catch (err) {
@@ -583,6 +637,7 @@ function ChatPage({
       setIsLoading(false);
       setStreamingContent("");
       setThinkingContent("");
+      setActiveToolStatus(null);
       streamAccumRef.current = "";
       thinkingAccumRef.current = "";
     }
@@ -644,17 +699,6 @@ function ChatPage({
       return;
     }
 
-    // --- Client-side soft rate limit: 6 messages per 60s ---
-    // Gives instant feedback before the API call even goes out.
-    const now = Date.now();
-    clientHitsRef.current = clientHitsRef.current.filter(t => now - t < 60_000);
-    if (clientHitsRef.current.length >= 6) {
-      const waitSec = Math.ceil((clientHitsRef.current[0] + 60_000 - now) / 1000);
-      showRateLimit(waitSec);
-      return; // input preserved — user can resend after cooldown
-    }
-    clientHitsRef.current.push(now);
-
     const snapshot = [...attachments];
     const questionForAI = userText || ATTACHMENT_ONLY_PROMPT;
     setInput("");
@@ -668,6 +712,30 @@ function ChatPage({
       content: userText,
       attachments: snapshot.length ? snapshot : undefined,
     };
+
+    // 1. Explicit slash command (/image)
+    const slashCmd = parseSlashMediaCommand(userText);
+    if (slashCmd) {
+      if (!slashCmd.prompt) {
+        setAttachError(`Add a description after /${slashCmd.type}, e.g. "/${slashCmd.type} a glowing teal crystal".`);
+        return;
+      }
+      setInput("");
+      setAttachments([]);
+      setAttachError("");
+      const newMessages = [...messages, userMsg];
+      onUpdateMessages(newMessages);
+      await runMediaGeneration({
+        type: slashCmd.type,
+        prompt: slashCmd.prompt,
+        baseMessages: newMessages,
+      });
+      return;
+    }
+
+    // 2. Natural-language requests now go directly to LinkDok's Agentic CoT Planner in /api/chat
+    //    (which decides automatically when to call web_search, extract_url, or generate_image).
+
     const newMessages = [...messages, userMsg];
     onUpdateMessages(newMessages);
 
@@ -683,12 +751,121 @@ function ChatPage({
         onUpdateMessages(messages); // revert — remove the undelivered user message
         showRateLimit(err.retryAfter || 60);
       } else {
-        onUpdateMessages([...newMessages, { role: "assistant", content: "Sorry, something went wrong. Please try again." }]);
+        onUpdateMessages([
+          ...newMessages,
+          {
+            role: "assistant",
+            content: err?.message || "All models failed or timed out. Please try again.",
+            metadata: {
+              error: true,
+              retryQuestion: questionForAI,
+              retryAttachments: snapshot,
+            },
+          },
+        ]);
       }
     }
   };
 
+  const runMediaGeneration = async ({ type, prompt, model, inputImage, aspectRatio = selectedAspectRatio, baseMessages }) => {
+    abortRef.current = new AbortController();
+    setIsLoading(true);
+    setMediaProgress({ type, prompt, status: "starting" });
+    const resolvedMediaModel =
+      model ||
+      (type === "image" ? selectedImageModel : undefined);
+    const dims = resolveAspectRatioDimensions(aspectRatio, prompt);
+
+    try {
+      const result = await generateMedia({
+        type,
+        prompt,
+        model: resolvedMediaModel,
+        options: {
+          width: dims.width,
+          height: dims.height,
+          ...(inputImage ? { image: inputImage } : {}),
+        },
+        signal: abortRef.current.signal,
+        onStatus: (status) => setMediaProgress({ type, prompt, status }),
+      });
+      onUpdateMessages([
+        ...baseMessages,
+        {
+          role: "assistant",
+          content: `Generated ${type} for: **${prompt}**`,
+          metadata: {
+            modelUsed: result.model || result.provider || "media-adapter",
+            media: {
+              type,
+              url: result.url,
+              prompt,
+              model: result.model,
+              provider: result.provider,
+            },
+          },
+        },
+      ]);
+    } catch (err) {
+      if (err.name === "AbortError") {
+        onUpdateMessages([
+          ...baseMessages,
+          { role: "assistant", content: "*(Image generation stopped)*", metadata: { stopped: true } },
+        ]);
+        return;
+      }
+      onUpdateMessages([
+        ...baseMessages,
+        {
+          role: "assistant",
+          content: err?.message || `Failed to generate ${type}.`,
+          metadata: {
+            error: true,
+            mediaRetry: { type, prompt },
+          },
+        },
+      ]);
+    } finally {
+      setMediaProgress(null);
+      setIsLoading(false);
+    }
+  };
+
+  const slashQuery = input.startsWith("/") && !/\s/.test(input) ? input.toLowerCase() : null;
+  const filteredSlashCommands = slashQuery !== null
+    ? SLASH_MEDIA_COMMANDS.filter(c => c.command.startsWith(slashQuery))
+    : [];
+  const slashMenuOpen = filteredSlashCommands.length > 0;
+
+  const applySlashCommand = (cmd) => {
+    setInput(`${cmd.command} `);
+    setSlashIndex(0);
+    textareaRef.current?.focus();
+  };
+
   const handleKeyDown = (e) => {
+    if (slashMenuOpen) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSlashIndex(i => (i + 1) % filteredSlashCommands.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSlashIndex(i => (i - 1 + filteredSlashCommands.length) % filteredSlashCommands.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        applySlashCommand(filteredSlashCommands[slashIndex] || filteredSlashCommands[0]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setInput("");
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSubmit(e); }
   };
 
@@ -723,14 +900,95 @@ function ChatPage({
     catch { }
   };
 
+  // -- Retry failed assistant response -----------------------------
+  const handleRetryMessage = async (msgIndex) => {
+    if (isLoading) return;
+    const failedMsg = messages[msgIndex];
+    const mediaRetry = failedMsg?.metadata?.mediaRetry;
+    if (mediaRetry) {
+      const priorMessages = messages.slice(0, msgIndex);
+      onUpdateMessages(priorMessages);
+      await runMediaGeneration({ ...mediaRetry, baseMessages: priorMessages });
+      return;
+    }
+
+    const retryQuestion = failedMsg?.metadata?.retryQuestion;
+    if (!retryQuestion) return;
+
+    const priorMessages = messages.slice(0, msgIndex);
+    const retryAttachments = failedMsg?.metadata?.retryAttachments || [];
+    onUpdateMessages(priorMessages);
+
+    try {
+      const assistantMsg = await sendMessage(retryQuestion, priorMessages.slice(0, -1), retryAttachments);
+      onUpdateMessages([...priorMessages, assistantMsg]);
+    } catch (err) {
+      if (err.rateLimited) {
+        showRateLimit(err.retryAfter || 60);
+      } else {
+        onUpdateMessages([
+          ...priorMessages,
+          {
+            role: "assistant",
+            content: err?.message || "Retry failed. Please try again.",
+            metadata: {
+              error: true,
+              retryQuestion,
+              retryAttachments,
+            },
+          },
+        ]);
+      }
+    }
+  };
+
   // -- Clear -------------------------------------------------------
   const handleClear = () => {
     if (!messages.length) return;
     if (window.confirm("Clear this chat history? This cannot be undone.")) onUpdateMessages([]);
   };
 
+  // -- Load live models from /api/models ---------------------------
+  useEffect(() => {
+    let mounted = true;
+    fetchLiveModels().then((list) => {
+      if (mounted && Array.isArray(list) && list.length) setModelsList(list);
+    });
+    fetchMediaModels().then((mm) => {
+      if (mounted && mm) setMediaModels(mm);
+    });
+    return () => { mounted = false; };
+  }, []);
+
+  useEffect(() => {
+    if (modelDropOpen) {
+      fetchLiveModels().then((list) => {
+        if (Array.isArray(list) && list.length) setModelsList(list);
+      });
+    }
+  }, [modelDropOpen]);
+
+  const handleModelDropdownKeyDown = (e) => {
+    if (!modelDropOpen) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setModelDropOpen(false);
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const buttons = Array.from(modelDropRef.current?.querySelectorAll('[role="option"]') || []);
+      if (!buttons.length) return;
+      const idx = buttons.indexOf(document.activeElement);
+      const nextIdx = e.key === "ArrowDown"
+        ? (idx + 1) % buttons.length
+        : (idx - 1 + buttons.length) % buttons.length;
+      buttons[nextIdx]?.focus();
+    }
+  };
+
   // -- Current model label -----------------------------------------
-  const currentModelInfo = AVAILABLE_MODELS.find(m => m.id === selectedModel) ?? AVAILABLE_MODELS[0];
+  const currentModelInfo = modelsList.find(m => m.id === selectedModel) ?? modelsList[0] ?? AUTO_MODEL_OPTION;
 
   const handleThinkingPillClick = (e, modelId) => {
     e.stopPropagation(); // don't close the dropdown or select model via outer button
@@ -814,10 +1072,66 @@ function ChatPage({
                   <div className="markdown-content">
                     <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ code: CodeBlock }}>{msg.content}</ReactMarkdown>
                   </div>
+                  {msg.metadata?.media && (
+                    <div className="media-result-card">
+                      {msg.metadata.media.type === "image" && msg.metadata.media.url ? (
+                        <img
+                          src={msg.metadata.media.url}
+                          alt={msg.metadata.media.prompt}
+                          className="media-result-img"
+                        />
+                      ) : (
+                        <div className="media-skeleton-label" style={{ padding: "0.75rem" }}>
+                          Image cleared from browser storage cache
+                        </div>
+                      )}
+                      <div className="media-result-footer">
+                        <span className="media-result-meta">
+                          {msg.metadata.media.type.toUpperCase()}
+                          {msg.metadata.media.model ? ` • ${msg.metadata.media.model.split("/").pop()}` : ""}
+                        </span>
+                        {msg.metadata.media.url && (
+                          <a
+                            href={msg.metadata.media.url}
+                            download={`linkdok-${msg.metadata.media.type}.png`}
+                            className="media-download-btn"
+                          >
+                            <Download size={13} />
+                            <span>Download</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   {msg.metadata?.modelUsed && (
                     <div className="message-meta">
-                      <span className="meta-model">{msg.metadata.modelUsed.replace('openrouter:', '').split('/').pop()}</span>
+                      <span
+                        className="meta-model"
+                        title={[
+                          msg.metadata.routedTier ? `Tier: ${msg.metadata.routedTier}` : null,
+                          msg.metadata.ttftMs ? `TTFT: ${msg.metadata.ttftMs}ms` : null,
+                          msg.metadata.hedged ? "Hedged race winner" : null,
+                        ].filter(Boolean).join(" • ")}
+                      >
+                        answered by{" "}
+                        {msg.metadata.modelLabel ||
+                          modelsList.find(m => m.id === msg.metadata.modelUsed)?.label ||
+                          msg.metadata.modelUsed.replace("openrouter:", "").split("/").pop()}
+                      </span>
                       {msg.metadata.intent && <span className="meta-intent">{msg.metadata.intent}</span>}
+                    </div>
+                  )}
+                  {msg.metadata?.error && (msg.metadata?.retryQuestion || msg.metadata?.mediaRetry) && (
+                    <div className="message-error-actions">
+                      <button
+                        type="button"
+                        className="retry-msg-btn"
+                        onClick={() => handleRetryMessage(idx)}
+                        disabled={isLoading}
+                      >
+                        <RotateCcw size={13} />
+                        <span>Retry</span>
+                      </button>
                     </div>
                   )}
                   {msg.metadata?.webSources?.length > 0 && (
@@ -869,20 +1183,85 @@ function ChatPage({
                     <div key={ai} className="message-attachment-badge">?? {a.name}</div>
                   ))}
                   {msg.content && <p>{msg.content}</p>}
-                  <button className="message-action-btn edit-btn" onClick={() => { setEditingIndex(idx); setEditingText(msg.content); }} title="Edit">
-                    <Edit2 size={15} />
-                  </button>
+                </div>
+              )}
+            </div>
+            {msg.role === "user" && editingIndex !== idx && (
+              <div className="user-message-actions">
+                <button
+                  type="button"
+                  className="message-action-btn copy-btn"
+                  onClick={() => handleCopy(msg.content, `user-${idx}`)}
+                  title="Copy"
+                >
+                  {copiedIndex === `user-${idx}` ? <Check size={14} /> : <Copy size={14} />}
+                </button>
+                <button
+                  type="button"
+                  className="message-action-btn edit-btn"
+                  onClick={() => { setEditingIndex(idx); setEditingText(msg.content); }}
+                  title="Edit"
+                >
+                  <Edit2 size={14} />
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+
+        {/* -- Live media generation skeleton -- */}
+        {mediaProgress && (
+          <div className="message assistant">
+            <div className="message-content">
+              {mediaProgress.type === "image" ? (
+                <ImageGenerationLoader
+                  text="Loading"
+                  prompt={mediaProgress.prompt}
+                  cellSize={3}
+                  gap={1}
+                  bandHeight={48}
+                  waveAmplitude={10}
+                  overlayOpacity={0.2}
+                />
+              ) : (
+                <div className="media-skeleton-card">
+                  <div className="media-skeleton-shimmer" />
+                  <div className="media-skeleton-label">
+                    Generating {mediaProgress.type} ({mediaProgress.status})…
+                  </div>
                 </div>
               )}
             </div>
           </div>
-        ))}
+        )}
 
         {/* -- Live streaming message -- */}
         {isStreaming && (
           <div className="message assistant streaming-message">
             <div className="message-content">
               <div className="assistant-message-wrapper">
+
+                {/* Agentic tool activity indicator */}
+                {activeToolStatus?.status === "running" && activeToolStatus.tool === "generate_image" && !streamingContent && (
+                  <ImageGenerationLoader cellSize={3} gap={1} waveAmplitude={9} overlayOpacity={0.16} />
+                )}
+                {activeToolStatus?.status === "running" && activeToolStatus.tool !== "generate_image" && !streamingContent && (
+                  <div className="thinking-bubble">
+                    <div className="thinking-bubble-header">
+                      <div className="thinking-orbs mini"><span /><span /><span /></div>
+                      <span>
+                        {activeToolStatus.tool === "web_search"
+                          ? "Searching the web…"
+                          : activeToolStatus.tool === "extract_url"
+                            ? "Reading webpage…"
+                            : "Using LinkDok tool…"}
+                      </span>
+                    </div>
+                    {activeToolStatus.thought && (
+                      <div className="thinking-bubble-body">{activeToolStatus.thought}</div>
+                    )}
+                  </div>
+                )}
 
                 {/* Thinking bubble — shown while model is in reasoning phase */}
                 {thinkingContent && !streamingContent && (
@@ -974,13 +1353,87 @@ function ChatPage({
           </div>
         )}
 
+        {pendingMediaConfirm && (
+          <div className="media-confirm-banner" role="dialog" aria-label="Confirm media generation">
+            <span className="media-confirm-text">
+              Generate <strong>{pendingMediaConfirm.type}</strong> or send as normal chat?
+            </span>
+            <div className="media-confirm-actions">
+              <button
+                type="button"
+                className="media-confirm-btn primary"
+                onClick={async () => {
+                  const item = pendingMediaConfirm;
+                  setPendingMediaConfirm(null);
+                  setInput("");
+                  const userMsg = { role: "user", content: item.originalText };
+                  const newMessages = [...messages, userMsg];
+                  onUpdateMessages(newMessages);
+                  await runMediaGeneration({ type: item.type, prompt: item.prompt, baseMessages: newMessages });
+                }}
+              >
+                Generate {pendingMediaConfirm.type}
+              </button>
+              <button
+                type="button"
+                className="media-confirm-btn"
+                onClick={async () => {
+                  const item = pendingMediaConfirm;
+                  setPendingMediaConfirm(null);
+                  setInput("");
+                  const userMsg = { role: "user", content: item.originalText };
+                  const newMessages = [...messages, userMsg];
+                  onUpdateMessages(newMessages);
+                  try {
+                    const assistantMsg = await sendMessage(item.originalText, messages, []);
+                    onUpdateMessages([...newMessages, assistantMsg]);
+                  } catch (err) {
+                    onUpdateMessages([...newMessages, { role: "assistant", content: err?.message || "Failed to answer.", metadata: { error: true, retryQuestion: item.originalText } }]);
+                  }
+                }}
+              >
+                Just Chat
+              </button>
+              <button
+                type="button"
+                className="media-confirm-dismiss"
+                onClick={() => setPendingMediaConfirm(null)}
+                aria-label="Cancel"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="chat-input-form">
+          {slashMenuOpen && (
+            <div className="slash-popover" role="listbox" aria-label="Media slash commands">
+              {filteredSlashCommands.map((cmd, idx) => (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={idx === slashIndex}
+                  key={cmd.command}
+                  className={`slash-popover-item ${idx === slashIndex ? "active" : ""}`}
+                  onClick={() => applySlashCommand(cmd)}
+                >
+                  <span className="slash-cmd-badge">{cmd.command}</span>
+                  <span className="slash-cmd-info">
+                    <span className="slash-cmd-label">{cmd.label}</span>
+                    <span className="slash-cmd-desc">{cmd.description}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
           {/* Hidden file input */}
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/*,.pdf,.txt,.md,.csv,.json,.js,.ts,.jsx,.tsx,.py,.html,.css,.xml"
+            accept={isImageMode ? "image/*" : "image/*,.pdf,.txt,.md,.csv,.json,.js,.ts,.jsx,.tsx,.py,.html,.css,.xml"}
             multiple
+            disabled={attachmentsDisabled}
             style={{ display: "none" }}
             onChange={handleFileSelect}
           />
@@ -1004,16 +1457,131 @@ function ChatPage({
               <button
                 type="button"
                 className="attach-btn"
-                title="Attach file or image"
+                disabled={attachmentsDisabled}
+                title={attachmentsDisabled ? "Attachments disabled during image generation" : "Attach file or image"}
                 onClick={() => fileInputRef.current?.click()}
               >
                 <Paperclip size={18} />
               </button>
-              <div className="model-selector-wrap" ref={modelDropRef}>
+              <div className="media-chips-bar" aria-label="Media generation shortcuts">
+                <button type="button" className="media-chip-btn" onClick={() => applySlashCommand(SLASH_MEDIA_COMMANDS[0])} title="Generate image (/image)">
+                  <Image size={13} />
+                  <span>Image</span>
+                </button>
+              </div>
+              {/^\/image\b/i.test(input.trim()) && (() => {
+                const imgList = mediaModels.image || FALLBACK_MEDIA_MODELS.image;
+                const currentImgModel = imgList.find(im => im.id === selectedImageModel) ?? imgList[0];
+                const currentAspect = ASPECT_RATIOS.find(ar => ar.id === selectedAspectRatio) ?? ASPECT_RATIOS[0];
+                return (
+                  <>
+                    <div className="model-selector-wrap" ref={imageModelDropRef}>
+                      <button
+                        type="button"
+                        className="model-selector-btn"
+                        onClick={() => { setImageModelDropOpen(o => !o); setAspectDropOpen(false); }}
+                        aria-expanded={imageModelDropOpen}
+                        aria-haspopup="listbox"
+                        title="Choose Image model"
+                      >
+                        <span className="model-selector-badge media-picker-badge">
+                          <Image size={12} />
+                        </span>
+                        <span className="model-selector-label">{currentImgModel.label}</span>
+                        <ChevronDown size={13} className={`model-chevron ${imageModelDropOpen ? "open" : ""}`} />
+                      </button>
+                      {imageModelDropOpen && (
+                        <div className="model-dropdown" role="listbox" aria-label="Image Models">
+                          <div className="model-dropdown-header">Choose Image Model</div>
+                          <div className="model-dropdown-scroll">
+                            {imgList.map(im => {
+                              const isSelected = im.id === selectedImageModel;
+                              return (
+                                <button
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isSelected}
+                                  key={im.id}
+                                  className={`model-option ${isSelected ? "active" : ""}`}
+                                  onClick={() => { setSelectedImageModel(im.id); setImageModelDropOpen(false); }}
+                                >
+                                  <span className="model-opt-badge">
+                                    <Image size={13} />
+                                  </span>
+                                  <span className="model-opt-info">
+                                    <span className="model-opt-title-row">
+                                      <span className="model-opt-label">{im.label}</span>
+                                      <span className="model-latency-badge">{im.tag}</span>
+                                    </span>
+                                    <span className="model-opt-desc">{im.provider}</span>
+                                  </span>
+                                  {isSelected && <Check size={14} className="model-opt-check" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="model-selector-wrap" ref={aspectDropRef}>
+                      <button
+                        type="button"
+                        className="model-selector-btn"
+                        onClick={() => { setAspectDropOpen(o => !o); setImageModelDropOpen(false); }}
+                        aria-expanded={aspectDropOpen}
+                        aria-haspopup="listbox"
+                        title="Choose Aspect Ratio"
+                      >
+                        <span className="model-selector-badge media-picker-badge aspect-ratio-pill">
+                          {currentAspect.id === "auto" ? "✦" : currentAspect.id}
+                        </span>
+                        <span className="model-selector-label">{currentAspect.label}</span>
+                        <ChevronDown size={13} className={`model-chevron ${aspectDropOpen ? "open" : ""}`} />
+                      </button>
+                      {aspectDropOpen && (
+                        <div className="model-dropdown aspect-dropdown" role="listbox" aria-label="Aspect Ratios">
+                          <div className="model-dropdown-header">Aspect Ratio</div>
+                          <div className="model-dropdown-scroll">
+                            {ASPECT_RATIOS.map(ar => {
+                              const isSelected = ar.id === selectedAspectRatio;
+                              return (
+                                <button
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isSelected}
+                                  key={ar.id}
+                                  className={`model-option ${isSelected ? "active" : ""}`}
+                                  onClick={() => { setSelectedAspectRatio(ar.id); setAspectDropOpen(false); }}
+                                >
+                                  <span className="model-opt-badge aspect-opt-badge">
+                                    {ar.id === "auto" ? "✦" : ar.id}
+                                  </span>
+                                  <span className="model-opt-info">
+                                    <span className="model-opt-label">{ar.label}</span>
+                                    <span className="model-opt-desc">
+                                      {ar.width && ar.height ? `${ar.width} × ${ar.height}` : "Smartly detects from prompt"}
+                                    </span>
+                                  </span>
+                                  {isSelected && <Check size={14} className="model-opt-check" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
+              {!isImageMode && (
+              <div className="model-selector-wrap" ref={modelDropRef} onKeyDown={handleModelDropdownKeyDown}>
                 <button
                   type="button"
                   className="model-selector-btn"
                   onClick={() => setModelDropOpen(o => !o)}
+                  aria-expanded={modelDropOpen}
+                  aria-haspopup="listbox"
                   title="Select AI model"
                 >
                   <span
@@ -1028,16 +1596,22 @@ function ChatPage({
                   <ChevronDown size={13} className={`model-chevron ${modelDropOpen ? "open" : ""}`} />
                 </button>
                 {modelDropOpen && (
-                  <div className="model-dropdown">
-                    <div className="model-dropdown-header">Choose AI Model</div>
+                  <div className="model-dropdown" role="listbox" aria-label="AI Models">
+                    <div className="model-dropdown-header">Choose AI Model ({Math.max(0, modelsList.length - 1)} live)</div>
                     <div className="model-dropdown-scroll">
-                      {AVAILABLE_MODELS.map(m => {
+                      {modelsList.map(m => {
                         const isSelected = m.id === selectedModel;
+                        const isAuto = m.id === "auto";
+                        const healthTone = getHealthTone(m.health);
+                        const latencyText = !isAuto ? formatLatencyBadge(m.health) : null;
+                        const caps = Array.isArray(m.capabilities) ? m.capabilities : [];
                         return (
                           <button
                             type="button"
+                            role="option"
+                            aria-selected={isSelected}
                             key={m.id}
-                            className={`model-option ${isSelected ? "active" : ""}`}
+                            className={`model-option ${isSelected ? "active" : ""}${healthTone === "down" ? " model-option-down" : ""}`}
                             onClick={() => { setSelectedModel(m.id); setModelDropOpen(false); }}
                           >
                             <span
@@ -1047,9 +1621,26 @@ function ChatPage({
                               {m.icon
                                 ? <img src={m.icon} alt="" className="model-provider-icon" />
                                 : m.abbr}
+                              {!isAuto && (
+                                <span
+                                  className={`model-health-dot health-${healthTone}`}
+                                  title={`Status: ${healthTone}${m.health?.score != null ? ` (${m.health.score}/100)` : ""}`}
+                                />
+                              )}
                             </span>
                             <span className="model-opt-info">
-                              <span className="model-opt-label">{m.label}</span>
+                              <span className="model-opt-title-row">
+                                <span className="model-opt-label">{m.label}</span>
+                                {!isAuto && (
+                                  <span className="model-opt-badges">
+                                    {caps.includes("vision") && <span className="model-cap-icon" title="Vision"><Eye size={11} /></span>}
+                                    {caps.includes("reasoning") && <span className="model-cap-icon" title="Reasoning"><Brain size={11} /></span>}
+                                    {caps.includes("coding") && <span className="model-cap-icon" title="Coding"><Code2 size={11} /></span>}
+                                    {caps.includes("longContext") && <span className="model-cap-icon" title="Long context"><FileText size={11} /></span>}
+                                    {latencyText && <span className="model-latency-badge">{latencyText}</span>}
+                                  </span>
+                                )}
+                              </span>
                               <span className="model-opt-desc">{m.description}</span>
                             </span>
                             {m.supportsThinking && (
@@ -1083,6 +1674,7 @@ function ChatPage({
                   </div>
                 )}
               </div>
+              )}
             </div>
 
             <div className="composer-actions">
@@ -1095,7 +1687,7 @@ function ChatPage({
               >
                 {isListening ? <MicOff size={18} /> : <Mic size={18} />}
               </button>
-              {isStreaming ? (
+              {(isStreaming || Boolean(mediaProgress)) ? (
                 <button type="button" className="stop-btn" onClick={handleStop} title="Stop generation">
                   <Square size={16} fill="currentColor" />
                 </button>

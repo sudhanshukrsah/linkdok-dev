@@ -23,6 +23,28 @@ import {
 import './App.css';
 import { Analytics } from "@vercel/analytics/react"
 
+function safeLocalStorageSet(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (err) {
+    console.warn(`[Storage] Failed to save "${key}":`, err?.message || err);
+    // If QuotaExceededError, strip large inline base64 data URLs before persisting
+    try {
+      const stripped = JSON.stringify(value, (k, v) => {
+        if (typeof v === 'string' && v.startsWith('data:image/') && v.length > 4096) {
+          return '';
+        }
+        return v;
+      });
+      localStorage.setItem(key, stripped);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 function App() {
   const [isLandingPage, setIsLandingPage] = useState(() => sessionStorage.getItem('linkdok_landing_seen') !== 'true');
 
@@ -36,14 +58,22 @@ function App() {
         console.error('Failed to load categories');
       }
     }
-    // Default category if nothing saved
+    // Default category with LinkDok starter card for new users
     return [{
       id: Date.now(),
       name: 'My Links',
-      links: []
+      links: [{
+        id: Date.now() + 1,
+        url: 'https://linkdok.in',
+        title: 'LinkDok — AI-Powered Link Intelligence',
+        summary: 'Save links, extract content automatically, and chat with AI grounded in your saved resources.',
+        image: '/AI-Powered-Link-Intelligence.png',
+        source: 'linkdok.in',
+        createdAt: Date.now(),
+      }]
     }];
   });
-  
+
   const [isAddLinkModalOpen, setIsAddLinkModalOpen] = useState(false);
   const [isAddCategoryModalOpen, setIsAddCategoryModalOpen] = useState(false);
   const [lastUsedCategoryId, setLastUsedCategoryId] = useState(null);
@@ -63,14 +93,14 @@ function App() {
         const cats = JSON.parse(localStorage.getItem('linkCollectorCategories') || '[]');
         return cats.find(c => c.id === Number(savedId)) || null;
       }
-    } catch (e) {}
+    } catch (e) { }
     return null;
   });
   const [categoryChats, setCategoryChats] = useState(() => {
     // Load all category chats from localStorage
     const savedCategories = localStorage.getItem('linkCollectorCategories');
     if (!savedCategories) return {};
-    
+
     const chats = {};
     try {
       const cats = JSON.parse(savedCategories);
@@ -219,7 +249,7 @@ function App() {
 
     const results = performSearch(searchEngineRef.current, debouncedSearchQuery);
     setSearchResults(results);
-    
+
     // AI fallback disabled - only search local categories and links
     setSearchFallback(null);
   }, [debouncedSearchQuery]);
@@ -231,11 +261,11 @@ function App() {
         setIsAddDropdownOpen(false);
       }
     };
-    
+
     if (isAddDropdownOpen) {
       document.addEventListener('mousedown', handleClickOutside);
     }
-    
+
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
     };
@@ -308,7 +338,7 @@ function App() {
   // Extract content from newly added links
   const extractLinkContent = async (categoryId, linkId, url) => {
     const key = `${categoryId}_${linkId}`;
-    
+
     // Skip if already extracted
     if (resourceContents[key]) {
       return;
@@ -346,7 +376,7 @@ function App() {
       }
       return cat;
     }));
-    
+
     // Extract content from the new link
     extractLinkContent(categoryId, newLink.id, newLink.url);
   };
@@ -356,7 +386,7 @@ function App() {
       if (cat.id === categoryId) {
         return {
           ...cat,
-          links: cat.links.map(link => 
+          links: cat.links.map(link =>
             link.id === linkId ? { ...link, ...updatedLink } : link
           )
         };
@@ -449,7 +479,7 @@ function App() {
     sessionStorage.setItem('currentView', 'chat');
     sessionStorage.setItem('activeChatCategoryId', String(category.id));
     sessionStorage.removeItem('activeCustomAppId');
-    
+
     // Ensure this category has a chat array
     if (!categoryChats[category.id]) {
       setCategoryChats(prev => ({
@@ -457,7 +487,7 @@ function App() {
         [category.id]: []
       }));
     }
-    
+
     setCurrentView('chat');
   };
 
@@ -467,9 +497,9 @@ function App() {
       ...prev,
       [categoryId]: messages
     }));
-    
-    // Save to localStorage
-    localStorage.setItem(`categoryChat_${categoryId}`, JSON.stringify(messages));
+
+    // Save to localStorage safely (prevents QuotaExceededError crash on large base64 images)
+    safeLocalStorageSet(`categoryChat_${categoryId}`, messages);
   };
 
   const handleGoHome = () => {
@@ -526,11 +556,16 @@ function App() {
           : s.title;
         return { ...s, messages, title };
       });
-      localStorage.setItem('freeChatSessions', JSON.stringify(updated));
-      // Sync activeFreeSession title
-      const live = updated.find(s => s.id === sessionId);
-      if (live) setActiveFreeSession(live);
+      safeLocalStorageSet('freeChatSessions', updated);
       return updated;
+    });
+    setActiveFreeSession(prev => {
+      if (!prev || prev.id !== sessionId) return prev;
+      const firstUser = messages.find(m => m.role === 'user');
+      const title = firstUser
+        ? firstUser.content.slice(0, 40) + (firstUser.content.length > 40 ? '…' : '')
+        : prev.title;
+      return { ...prev, messages, title };
     });
   };
 
@@ -634,7 +669,7 @@ function App() {
       ...prev,
       [appId]: messages
     }));
-    localStorage.setItem(`customAppChat_${appId}`, JSON.stringify(messages));
+    safeLocalStorageSet(`customAppChat_${appId}`, messages);
   };
 
   const handleCustomAppMemoryUpdate = (appId, userText) => {
@@ -683,16 +718,16 @@ function App() {
   const moveLink = (linkId, fromCategoryId, toCategoryId, toIndex) => {
     setCategories(prevCategories => {
       const newCategories = [...prevCategories];
-      
+
       // Find the link
       const fromCategory = newCategories.find(cat => cat.id === fromCategoryId);
       const linkIndex = fromCategory.links.findIndex(link => link.id === linkId);
       const [movedLink] = fromCategory.links.splice(linkIndex, 1);
-      
+
       // Add to new category
       const toCategory = newCategories.find(cat => cat.id === toCategoryId);
       toCategory.links.splice(toIndex, 0, movedLink);
-      
+
       return newCategories;
     });
   };
@@ -713,15 +748,15 @@ function App() {
     if (debouncedSearchQuery.trim() && searchResults.length > 0) {
       // Group search results by category
       const resultsByCategory = new Map();
-      
+
       searchResults.forEach(result => {
         const categoryId = result.categoryId;
-        
+
         // Apply category filter
         if (filterCategory !== 'all' && categoryId !== Number(filterCategory)) {
           return;
         }
-        
+
         if (!resultsByCategory.has(categoryId)) {
           const category = categories.find(c => c.id === categoryId);
           if (category) {
@@ -731,13 +766,13 @@ function App() {
             });
           }
         }
-        
+
         const categoryData = resultsByCategory.get(categoryId);
         if (categoryData) {
           categoryData.links.push(result);
         }
       });
-      
+
       return Array.from(resultsByCategory.values())
         .sort((a, b) => {
           // Sort: pinned categories first
@@ -746,7 +781,7 @@ function App() {
           return 0;
         });
     }
-    
+
     // No search query - use original filtering logic
     return categories
       .map(category => {
@@ -775,279 +810,279 @@ function App() {
         }} />
       )}
       <div className="app" style={isLandingPage ? { display: 'none' } : undefined}>
-      {/* Chat History Sidebar - Always render on desktop, conditionally on mobile */}
-      <ChatHistory
-        categories={categories}
-        activeCategory={activeChatCategory}
-        onSelectCategory={handleSelectCategory}
-        onGoHome={handleGoHome}
-        isOpen={isSidebarOpen}
-        onToggleSidebar={handleToggleSidebar}
-        isCollapsed={isSidebarCollapsed}
-        onToggleCollapse={handleToggleCollapse}
-        freeChatSessions={freeChatSessions}
-        activeFreeSession={activeFreeSession}
-        onOpenFreeChat={handleOpenFreeChat}
-        onNewFreeChat={handleNewFreeChat}
-        onDeleteFreeSession={handleDeleteFreeSession}
-        isFreeChat={currentView === 'freechat'}
-        customApps={customApps}
-        activeCustomApp={activeCustomApp}
-        onOpenCustomApp={handleOpenCustomApp}
-        onCreateCustomApp={handleCreateCustomAppClick}
-        onEditCustomApp={handleEditCustomApp}
-        onDeleteCustomApp={handleDeleteCustomApp}
-      />
+        {/* Chat History Sidebar - Always render on desktop, conditionally on mobile */}
+        <ChatHistory
+          categories={categories}
+          activeCategory={activeChatCategory}
+          onSelectCategory={handleSelectCategory}
+          onGoHome={handleGoHome}
+          isOpen={isSidebarOpen}
+          onToggleSidebar={handleToggleSidebar}
+          isCollapsed={isSidebarCollapsed}
+          onToggleCollapse={handleToggleCollapse}
+          freeChatSessions={freeChatSessions}
+          activeFreeSession={activeFreeSession}
+          onOpenFreeChat={handleOpenFreeChat}
+          onNewFreeChat={handleNewFreeChat}
+          onDeleteFreeSession={handleDeleteFreeSession}
+          isFreeChat={currentView === 'freechat'}
+          customApps={customApps}
+          activeCustomApp={activeCustomApp}
+          onOpenCustomApp={handleOpenCustomApp}
+          onCreateCustomApp={handleCreateCustomAppClick}
+          onEditCustomApp={handleEditCustomApp}
+          onDeleteCustomApp={handleDeleteCustomApp}
+        />
 
-      {/* Main Content Area */}
-      <div className={`main-app-container ${currentView === 'chat' || currentView === 'freechat' || currentView === 'customapp' ? 'chat-view' : ''} ${(!isSidebarOpen || isSidebarCollapsed) ? 'sidebar-closed' : ''}`}>
-        {currentView === 'freechat' && activeFreeSession ? (
-          <ChatPage
-            key={`freechat-${activeFreeSession.id}`}
-            category={{ id: activeFreeSession.id, name: activeFreeSession.title, links: [] }}
-            messages={activeFreeSession.messages || []}
-            onUpdateMessages={(msgs) => handleUpdateFreeChatMessages(activeFreeSession.id, msgs)}
-            resourceContents={[]}
-            isPreparingChat={false}
-            isDarkMode={isDarkMode}
-            onToggleTheme={() => setIsDarkMode(!isDarkMode)}
-            onToggleSidebar={handleToggleSidebar}
-            isPlayground={true}
-          />
-        ) : currentView === 'customapp' && activeCustomApp ? (
-          <ChatPage
-            key={`customapp-${activeCustomApp.id}`}
-            category={{ id: activeCustomApp.id, name: activeCustomApp.name, links: [] }}
-            messages={customAppChats[activeCustomApp.id] || []}
-            onUpdateMessages={(msgs) => handleUpdateCustomAppMessages(activeCustomApp.id, msgs)}
-            resourceContents={[]}
-            isPreparingChat={false}
-            isDarkMode={isDarkMode}
-            onToggleTheme={() => setIsDarkMode(!isDarkMode)}
-            onToggleSidebar={handleToggleSidebar}
-            customApp={activeCustomApp}
-            globalMemory={customAppMemory.global}
-            appMemory={customAppMemory.apps?.[activeCustomApp.id]}
-            onMemoryUpdate={(userText) => handleCustomAppMemoryUpdate(activeCustomApp.id, userText)}
-          />
-        ) : currentView === 'chat' && activeChatCategory ? (
-          <ChatPage
-            key={`chat-${activeChatCategory.id}`}
-            category={activeChatCategory}
-            messages={categoryChats[activeChatCategory.id] || []}
-            onUpdateMessages={(messages) => handleUpdateCategoryChat(activeChatCategory.id, messages)}
-            resourceContents={getCategoryResourceContents(activeChatCategory.id)}
-            isPreparingChat={
-              (() => {
-                const live = categories.find(c => c.id === activeChatCategory.id);
-                if (!live || live.links.length === 0) return false;
-                return live.links.some(link => resourceContents[`${live.id}_${link.id}`] === undefined);
-              })()
-            }
-            isDarkMode={isDarkMode}
-            onToggleTheme={() => setIsDarkMode(!isDarkMode)}
-            onToggleSidebar={handleToggleSidebar}
-          />
-        ) : (
-          <>
-            <header className="header">
-        <div className="header-content">
-          <div className="header-left">
-            <button 
-              className="btn btn-icon menu-toggle-btn"
-              onClick={handleToggleSidebar}
-              title="Toggle Sidebar"
-            >
-              <Menu size={18} />
-            </button>
-            <img src={isDarkMode ? "/LinkDok-logo.svg" : "/LinkDok-logo-day.svg"} alt="LinkDoc" className="app-logo" />
-          </div>
-          <div className="header-actions">
-            <button 
-              className="btn btn-icon"
-              onClick={() => setIsDarkMode(!isDarkMode)}
-              title={isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            >
-              {isDarkMode ? <Sun size={18} /> : <Moon size={18} />}
-            </button>
-            <button 
-              className="btn btn-icon"
-              onClick={() => window.open('/help.html', '_blank')}
-              title="Help & Documentation"
-            >
-              <HelpCircle size={18} />
-            </button>
-            <div className="add-dropdown" ref={addDropdownRef}>
-              <button 
-                className="btn btn-icon btn-add"
-                onClick={() => setIsAddDropdownOpen(!isAddDropdownOpen)}
-                title="Add New"
-              >
-                <Plus size={18} />
-              </button>
-              {isAddDropdownOpen && (
-                <div className="add-dropdown-menu">
-                  <button 
-                    className="add-dropdown-item"
-                    onClick={() => {
-                      setIsAddCategoryModalOpen(true);
-                      setIsAddDropdownOpen(false);
-                    }}
-                  >
-                    <FolderPlus size={18} />
-                    <span>New Category</span>
-                  </button>
-                  <button 
-                    className="add-dropdown-item"
-                    onClick={() => {
-                      setEditingLink(null);
-                      setIsAddLinkModalOpen(true);
-                      setIsAddDropdownOpen(false);
-                    }}
-                  >
-                    <LinkIcon size={18} />
-                    <span>Add Link</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </header>
-
-      <div className="search-filter-bar">
-        <div className="search-container">
-          <Search size={18} className="search-icon" />
-          <input
-            type="text"
-            className="search-input"
-            placeholder="Search links..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-        </div>
-        
-        <div className="filter-container">
-          <CustomSelect
-            value={filterCategory}
-            onChange={(val) => setFilterCategory(val)}
-            options={[
-              { value: 'all', label: 'All Categories' },
-              ...categories.map(cat => ({ value: cat.id, label: cat.name }))
-            ]}
-          />
-        </div>
-      </div>
-
-      <main className="main-content">
-        {categories.length === 0 ? (
-          <div className="empty-state">
-            <p>No categories yet. Create one to get started!</p>
-          </div>
-        ) : searchFallback ? (
-          <div className="search-fallback-container">
-            <div className="search-fallback-card">
-              <h3 className="fallback-title">About "{searchFallback.query}"</h3>
-              <p className="fallback-explanation">{searchFallback.explanation}</p>
-              
-              {searchFallback.suggestions && searchFallback.suggestions.length > 0 && (
-                <div className="fallback-suggestions">
-                  <h4>Try these searches:</h4>
-                  <div className="suggestion-chips">
-                    {searchFallback.suggestions.map((suggestion, index) => (
+        {/* Main Content Area */}
+        <div className={`main-app-container ${currentView === 'chat' || currentView === 'freechat' || currentView === 'customapp' ? 'chat-view' : ''} ${(!isSidebarOpen || isSidebarCollapsed) ? 'sidebar-closed' : ''}`}>
+          {currentView === 'freechat' && activeFreeSession ? (
+            <ChatPage
+              key={`freechat-${activeFreeSession.id}`}
+              category={{ id: activeFreeSession.id, name: activeFreeSession.title, links: [] }}
+              messages={activeFreeSession.messages || []}
+              onUpdateMessages={(msgs) => handleUpdateFreeChatMessages(activeFreeSession.id, msgs)}
+              resourceContents={[]}
+              isPreparingChat={false}
+              isDarkMode={isDarkMode}
+              onToggleTheme={() => setIsDarkMode(!isDarkMode)}
+              onToggleSidebar={handleToggleSidebar}
+              isPlayground={true}
+            />
+          ) : currentView === 'customapp' && activeCustomApp ? (
+            <ChatPage
+              key={`customapp-${activeCustomApp.id}`}
+              category={{ id: activeCustomApp.id, name: activeCustomApp.name, links: [] }}
+              messages={customAppChats[activeCustomApp.id] || []}
+              onUpdateMessages={(msgs) => handleUpdateCustomAppMessages(activeCustomApp.id, msgs)}
+              resourceContents={[]}
+              isPreparingChat={false}
+              isDarkMode={isDarkMode}
+              onToggleTheme={() => setIsDarkMode(!isDarkMode)}
+              onToggleSidebar={handleToggleSidebar}
+              customApp={activeCustomApp}
+              globalMemory={customAppMemory.global}
+              appMemory={customAppMemory.apps?.[activeCustomApp.id]}
+              onMemoryUpdate={(userText) => handleCustomAppMemoryUpdate(activeCustomApp.id, userText)}
+            />
+          ) : currentView === 'chat' && activeChatCategory ? (
+            <ChatPage
+              key={`chat-${activeChatCategory.id}`}
+              category={activeChatCategory}
+              messages={categoryChats[activeChatCategory.id] || []}
+              onUpdateMessages={(messages) => handleUpdateCategoryChat(activeChatCategory.id, messages)}
+              resourceContents={getCategoryResourceContents(activeChatCategory.id)}
+              isPreparingChat={
+                (() => {
+                  const live = categories.find(c => c.id === activeChatCategory.id);
+                  if (!live || live.links.length === 0) return false;
+                  return live.links.some(link => resourceContents[`${live.id}_${link.id}`] === undefined);
+                })()
+              }
+              isDarkMode={isDarkMode}
+              onToggleTheme={() => setIsDarkMode(!isDarkMode)}
+              onToggleSidebar={handleToggleSidebar}
+            />
+          ) : (
+            <>
+              <header className="header">
+                <div className="header-content">
+                  <div className="header-left">
+                    <button
+                      className="btn btn-icon menu-toggle-btn"
+                      onClick={handleToggleSidebar}
+                      title="Toggle Sidebar"
+                    >
+                      <Menu size={18} />
+                    </button>
+                    <img src={isDarkMode ? "/LinkDok-logo.svg" : "/LinkDok-logo-day.svg"} alt="LinkDoc" className="app-logo" />
+                  </div>
+                  <div className="header-actions">
+                    <button
+                      className="btn btn-icon"
+                      onClick={() => setIsDarkMode(!isDarkMode)}
+                      title={isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                    >
+                      {isDarkMode ? <Sun size={18} /> : <Moon size={18} />}
+                    </button>
+                    <button
+                      className="btn btn-icon"
+                      onClick={() => window.open('/help.html', '_blank')}
+                      title="Help & Documentation"
+                    >
+                      <HelpCircle size={18} />
+                    </button>
+                    <div className="add-dropdown" ref={addDropdownRef}>
                       <button
-                        key={index}
-                        className="suggestion-chip"
-                        onClick={() => setSearchQuery(suggestion)}
+                        className="btn btn-icon btn-add"
+                        onClick={() => setIsAddDropdownOpen(!isAddDropdownOpen)}
+                        title="Add New"
                       >
-                        {suggestion}
+                        <Plus size={18} />
                       </button>
-                    ))}
+                      {isAddDropdownOpen && (
+                        <div className="add-dropdown-menu">
+                          <button
+                            className="add-dropdown-item"
+                            onClick={() => {
+                              setIsAddCategoryModalOpen(true);
+                              setIsAddDropdownOpen(false);
+                            }}
+                          >
+                            <FolderPlus size={18} />
+                            <span>New Category</span>
+                          </button>
+                          <button
+                            className="add-dropdown-item"
+                            onClick={() => {
+                              setEditingLink(null);
+                              setIsAddLinkModalOpen(true);
+                              setIsAddDropdownOpen(false);
+                            }}
+                          >
+                            <LinkIcon size={18} />
+                            <span>Add Link</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
+              </header>
+
+              <div className="search-filter-bar">
+                <div className="search-container">
+                  <Search size={18} className="search-icon" />
+                  <input
+                    type="text"
+                    className="search-input"
+                    placeholder="Search links..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                </div>
+
+                <div className="filter-container">
+                  <CustomSelect
+                    value={filterCategory}
+                    onChange={(val) => setFilterCategory(val)}
+                    options={[
+                      { value: 'all', label: 'All Categories' },
+                      ...categories.map(cat => ({ value: cat.id, label: cat.name }))
+                    ]}
+                  />
+                </div>
+              </div>
+
+              <main className="main-content">
+                {categories.length === 0 ? (
+                  <div className="empty-state">
+                    <p>No categories yet. Create one to get started!</p>
+                  </div>
+                ) : searchFallback ? (
+                  <div className="search-fallback-container">
+                    <div className="search-fallback-card">
+                      <h3 className="fallback-title">About "{searchFallback.query}"</h3>
+                      <p className="fallback-explanation">{searchFallback.explanation}</p>
+
+                      {searchFallback.suggestions && searchFallback.suggestions.length > 0 && (
+                        <div className="fallback-suggestions">
+                          <h4>Try these searches:</h4>
+                          <div className="suggestion-chips">
+                            {searchFallback.suggestions.map((suggestion, index) => (
+                              <button
+                                key={index}
+                                className="suggestion-chip"
+                                onClick={() => setSearchQuery(suggestion)}
+                              >
+                                {suggestion}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="fallback-actions">
+                        <a
+                          href={searchFallback.googleSearchUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn btn-secondary"
+                        >
+                          <Search size={16} />
+                          Search on Google
+                        </a>
+                      </div>
+                    </div>
+
+                    {isLoadingFallback && (
+                      <div className="fallback-loading">
+                        <div className="spinner" />
+                        <p>Analyzing your search...</p>
+                      </div>
+                    )}
+                  </div>
+                ) : filteredCategories.length === 0 ? (
+                  <div className="empty-state">
+                    <p>No links found matching your search.</p>
+                  </div>
+                ) : (
+                  <>
+                    {debouncedSearchQuery && searchResults.length > 0 && (
+                      <div className="search-info">
+                        <p>Found {searchResults.length} relevant article{searchResults.length !== 1 ? 's' : ''} for "{debouncedSearchQuery}"</p>
+                      </div>
+                    )}
+                    {filteredCategories.map(category => (
+                      <CategorySection
+                        key={category.id}
+                        category={category}
+                        onDeleteCategory={deleteCategory}
+                        onDeleteLink={deleteLink}
+                        onEditLink={handleEditLink}
+                        onToggleCategoryPin={toggleCategoryPin}
+                        onReorderLinks={reorderLinks}
+                        onOpenChat={handleOpenChat}
+                      />
+                    ))}
+                  </>
+                )}
+              </main>
+
+              {isAddLinkModalOpen && (
+                <AddLinkModal
+                  categories={categories}
+                  editingLink={editingLink}
+                  defaultCategoryId={lastUsedCategoryId}
+                  onClose={() => {
+                    setIsAddLinkModalOpen(false);
+                    setEditingLink(null);
+                  }}
+                  onSave={handleSaveLink}
+                />
               )}
-              
-              <div className="fallback-actions">
-                <a
-                  href={searchFallback.googleSearchUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-secondary"
-                >
-                  <Search size={16} />
-                  Search on Google
-                </a>
-              </div>
-            </div>
-            
-            {isLoadingFallback && (
-              <div className="fallback-loading">
-                <div className="spinner" />
-                <p>Analyzing your search...</p>
-              </div>
-            )}
-          </div>
-        ) : filteredCategories.length === 0 ? (
-          <div className="empty-state">
-            <p>No links found matching your search.</p>
-          </div>
-        ) : (
-          <>
-            {debouncedSearchQuery && searchResults.length > 0 && (
-              <div className="search-info">
-                <p>Found {searchResults.length} relevant article{searchResults.length !== 1 ? 's' : ''} for "{debouncedSearchQuery}"</p>
-              </div>
-            )}
-            {filteredCategories.map(category => (
-              <CategorySection
-                key={category.id}
-                category={category}
-                onDeleteCategory={deleteCategory}
-                onDeleteLink={deleteLink}
-                onEditLink={handleEditLink}
-                onToggleCategoryPin={toggleCategoryPin}
-                onReorderLinks={reorderLinks}
-                onOpenChat={handleOpenChat}
-              />
-            ))}
-          </>
+
+              {isAddCategoryModalOpen && (
+                <AddCategoryModal
+                  onClose={() => setIsAddCategoryModalOpen(false)}
+                  onSave={addCategory}
+                />
+              )}
+
+            </>
+          )}
+        </div>
+        {isCustomAppModalOpen && (
+          <CustomAppModal
+            editingApp={editingCustomApp}
+            onClose={() => {
+              setIsCustomAppModalOpen(false);
+              setEditingCustomApp(null);
+            }}
+            onSave={handleSaveCustomApp}
+          />
         )}
-      </main>
-
-      {isAddLinkModalOpen && (
-        <AddLinkModal
-          categories={categories}
-          editingLink={editingLink}
-          defaultCategoryId={lastUsedCategoryId}
-          onClose={() => {
-            setIsAddLinkModalOpen(false);
-            setEditingLink(null);
-          }}
-          onSave={handleSaveLink}
-        />
-      )}
-
-      {isAddCategoryModalOpen && (
-        <AddCategoryModal
-          onClose={() => setIsAddCategoryModalOpen(false)}
-          onSave={addCategory}
-        />
-      )}
-
-          </>
-        )}
-      </div>
-      {isCustomAppModalOpen && (
-        <CustomAppModal
-          editingApp={editingCustomApp}
-          onClose={() => {
-            setIsCustomAppModalOpen(false);
-            setEditingCustomApp(null);
-          }}
-          onSave={handleSaveCustomApp}
-        />
-      )}
-      <Analytics />
+        <Analytics />
       </div>
     </>
   );

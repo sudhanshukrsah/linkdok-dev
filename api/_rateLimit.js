@@ -77,8 +77,8 @@ export function isOriginAllowed(origin) {
 export function setCorsHeaders(res, origin) {
   // Use wildcard so any origin (custom domain, Vercel preview, localhost) can call this function
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Refresh-Secret');
 }
 
 // ---------------------------------------------------------------------------

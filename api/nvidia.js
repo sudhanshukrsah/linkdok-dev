@@ -3,17 +3,9 @@
  * Keeps NVIDIA API key secure on the server
  */
 import { rateLimit, getIP, setCorsHeaders, isOriginAllowed, validateMessages } from './_rateLimit.js';
-
-// NVIDIA model ID allow-list – must stay in sync with NVIDIA_REGISTRY in aiTutor.js
-const ALLOWED_MODELS = new Set([
-  'z-ai/glm-5.3',
-  'z-ai/glm-5.3-flash',
-  'moonshotai/kimi-k3',
-  'meta/muse-glimmer-30b',
-  'nvidia/nemotron-3-ultra-550b-a55b',
-  'google/gemma-4-31b-it',
-  'openai/gpt-oss-20b',
-]);
+import { isModelAllowed } from './_lib/modelRegistry.js';
+import { waitUntil } from '@vercel/functions';
+import { recordModelOutcome } from './_lib/healthProbe.js';
 
 export default async function handler(req, res) {
   const origin = req.headers['origin'];
@@ -71,10 +63,10 @@ export default async function handler(req, res) {
     const msgError = validateMessages(messages);
     if (msgError) return res.status(400).json({ error: msgError });
 
-    // Validate model – only allow known NVIDIA models
+    // Validate model dynamically against the KV/NIM registry (with overrides fallback)
     const resolvedModel = model || 'z-ai/glm-5.3-flash';
-    if (!ALLOWED_MODELS.has(resolvedModel)) {
-      return res.status(400).json({ error: 'Unknown model requested' });
+    if (!(await isModelAllowed(resolvedModel))) {
+      return res.status(400).json({ error: 'Unknown or deprecated model requested' });
     }
 
     const NVIDIA_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
@@ -93,6 +85,8 @@ export default async function handler(req, res) {
     if (reasoningBudget !== undefined) payload.reasoning_budget = reasoningBudget;
     if (chatTemplateKwargs) payload.chat_template_kwargs = chatTemplateKwargs;
 
+    const reqStart = Date.now();
+    let ttftMs = null;
     const response = await fetch(NVIDIA_URL, {
       method: 'POST',
       headers: {
@@ -105,6 +99,7 @@ export default async function handler(req, res) {
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => response.statusText);
+      waitUntil(recordModelOutcome(resolvedModel, { ok: false, latencyMs: Date.now() - reqStart }));
       throw new Error(`NVIDIA ${response.status}: ${errorText}`);
     }
 
@@ -121,16 +116,21 @@ export default async function handler(req, res) {
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
+          if (ttftMs === null && value && value.length > 0) {
+            ttftMs = Date.now() - reqStart;
+          }
           // Forward the raw SSE bytes. Decoding and re-encoding each chunk can
           // drop a character when a UTF-8 sequence crosses a chunk boundary.
           res.write(Buffer.from(value));
         }
+        waitUntil(recordModelOutcome(resolvedModel, { ok: true, latencyMs: Date.now() - reqStart, ttftMs }));
       } finally {
         reader.releaseLock();
         res.end();
       }
     } else {
       const data = await response.json();
+      waitUntil(recordModelOutcome(resolvedModel, { ok: true, latencyMs: Date.now() - reqStart }));
       return res.status(200).json({ ...data, success: true });
     }
 

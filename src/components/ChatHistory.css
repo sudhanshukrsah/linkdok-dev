@@ -771,3 +771,40 @@
     font-size: 0.625rem;
   }
 }
+
+/* ── Clean Workspace Sidebar Polish ───────────────────────────── */
+.new-thread-btn {
+  border-radius: var(--radius-md);
+  font-weight: 600;
+}
+
+.chat-row-icon {
+  opacity: 0.65;
+  flex-shrink: 0;
+  transition: opacity var(--transition-fast), color var(--transition-fast);
+}
+
+.chat-item:hover .chat-row-icon,
+.chat-item.active .chat-row-icon {
+  opacity: 1;
+  color: var(--accent);
+}
+
+.chat-item {
+  border-left: 2.5px solid transparent;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.chat-item.active {
+  border-left-color: var(--accent);
+}
+
+.chat-item .chat-delete-btn {
+  opacity: 0;
+  transition: opacity var(--transition-fast), color var(--transition-fast);
+}
+
+.chat-item:hover .chat-delete-btn,
+.chat-item:focus-within .chat-delete-btn {
+  opacity: 0.75;
+}
