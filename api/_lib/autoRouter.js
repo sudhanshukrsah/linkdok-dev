@@ -12,7 +12,8 @@ import { recordModelOutcome, runStaleBackgroundRefresh } from './healthProbe.js'
 
 const NVIDIA_CHAT_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
 const HEDGE_DELAY_MS = 3500;
-const MODEL_ATTEMPT_TIMEOUT_MS = 28_000;
+const MODEL_ATTEMPT_TIMEOUT_MS = 14_000;
+const MAX_TOTAL_ROUTER_MS = 22_000; // hard wall-clock cap across all fallbacks + retry
 
 /**
  * Inspect messages & metadata to determine routing requirements.
@@ -86,8 +87,10 @@ export function rankCandidates(models = [], profile, selectedModel = 'auto') {
     const caps = Array.isArray(m.capabilities) ? m.capabilities : [];
     let rankScore = m.health?.score ?? 50;
 
-    if (m.health?.status === 'down') rankScore -= 25;
-    if (m.health?.status === 'degraded') rankScore -= 10;
+    if (m.health?.status === 'healthy') rankScore += 20;
+    else if (m.health?.status === 'unknown') rankScore -= 5;
+    else if (m.health?.status === 'degraded') rankScore -= 15;
+    else if (m.health?.status === 'down') rankScore -= 45;
 
     if (profile.isLongContext && caps.includes('longContext')) rankScore += 14;
     if (profile.tier === 'coding' && caps.includes('coding')) rankScore += 12;
@@ -131,9 +134,12 @@ async function startModelStream(modelRecord, { messages, params, apiKey, parentS
     messages,
     temperature: params.temperature ?? defaults.temperature ?? 0.4,
     max_tokens: params.maxTokens ?? defaults.maxTokens ?? 4096,
-    top_p: params.topP ?? defaults.topP ?? 1.0,
     stream: true,
   };
+
+  if (params.topP !== undefined || defaults.topP !== undefined) {
+    payload.top_p = params.topP ?? defaults.topP;
+  }
 
   if (params.topK !== undefined) payload.top_k = params.topK;
   if (params.reasoningEffort || defaults.reasoningEffort) {
@@ -229,71 +235,92 @@ export async function executeHedgedChat({
   waitUntil(runStaleBackgroundRefresh());
 
   const profile = detectInputProfile(messages, { intent, attachmentsMeta });
-  const candidates = rankCandidates(registry.models, profile, selectedModel).slice(0, 3);
+  const candidates = rankCandidates(registry.models, profile, selectedModel).slice(0, 4);
 
   if (!candidates.length) {
     throw new Error('No active models available in registry.');
   }
 
+  const routerStart = Date.now();
   let settled = false;
   let hedgeStarted = false;
-  const attempts = [];
+  let nextIdxToLaunch = 0;
+  const transientCandidates = [];
 
-  const winner = await new Promise((resolve, reject) => {
-    let errors = [];
-    let pendingCount = 0;
+  const isTransientError = (msg = '') => {
+    const lower = msg.toLowerCase();
+    return !lower.includes('404') && !lower.includes('400') && !lower.includes('422');
+  };
 
-    const launch = (idx, isHedge = false) => {
-      if (settled || idx >= candidates.length) return;
-      pendingCount++;
-      const candidate = candidates[idx];
+  try {
+    const winner = await new Promise((resolve, reject) => {
+      const errors = [];
+      let pendingCount = 0;
 
-      const promise = startModelStream(candidate, { messages, params, apiKey, parentSignal })
-        .then((streamHandle) => {
-          if (settled) {
-            streamHandle.abort();
-            return;
-          }
-          settled = true;
-          clearTimeout(hedgeTimer);
-          resolve({ ...streamHandle, hedged: isHedge, profile });
-        })
-        .catch((err) => {
-          pendingCount--;
-          if (settled) return;
-          errors.push(`${candidate.id}: ${err.message}`);
+      const launch = (idx, isHedge = false) => {
+        if (settled || idx >= candidates.length) return;
+        if (Date.now() - routerStart >= MAX_TOTAL_ROUTER_MS) {
+          if (pendingCount === 0) reject(new Error(`Router time budget exceeded (${errors.join(' | ')})`));
+          return;
+        }
+        nextIdxToLaunch = Math.max(nextIdxToLaunch, idx + 1);
+        pendingCount++;
+        const candidate = candidates[idx];
 
-          // If primary failed before hedge timer fired, launch next immediately
-          if (!hedgeStarted && idx === 0 && candidates.length > 1) {
-            hedgeStarted = true;
+        startModelStream(candidate, { messages, params, apiKey, parentSignal })
+          .then((streamHandle) => {
+            if (settled) {
+              streamHandle.abort();
+              return;
+            }
+            settled = true;
             clearTimeout(hedgeTimer);
-            launch(1, true);
-            return;
-          }
+            resolve({ ...streamHandle, hedged: isHedge, profile });
+          })
+          .catch((err) => {
+            pendingCount--;
+            if (settled) return;
+            errors.push(`${candidate.id}: ${err.message}`);
+            if (isTransientError(err.message)) {
+              transientCandidates.push(candidate);
+            }
 
-          // If all launched failed and a 3rd candidate exists, try it
-          if (pendingCount === 0 && idx + 1 < candidates.length) {
-            launch(idx + 1, true);
-            return;
-          }
+            // Launch next unlaunched candidate immediately (bounded by MAX_TOTAL_ROUTER_MS)
+            if (nextIdxToLaunch < candidates.length && Date.now() - routerStart < MAX_TOTAL_ROUTER_MS) {
+              if (!hedgeStarted) {
+                hedgeStarted = true;
+                clearTimeout(hedgeTimer);
+              }
+              launch(nextIdxToLaunch, true);
+              return;
+            }
 
-          if (pendingCount === 0) {
-            reject(new Error(`All candidate models failed (${errors.join(' | ')})`));
-          }
-        });
+            if (pendingCount === 0) {
+              reject(new Error(`All candidate models failed (${errors.join(' | ')})`));
+            }
+          });
+      };
 
-      attempts.push(promise);
-    };
+      launch(0, false);
 
-    launch(0, false);
+      const hedgeTimer = setTimeout(() => {
+        if (!settled && !hedgeStarted && nextIdxToLaunch < candidates.length) {
+          hedgeStarted = true;
+          launch(nextIdxToLaunch, true);
+        }
+      }, HEDGE_DELAY_MS);
+    });
 
-    const hedgeTimer = setTimeout(() => {
-      if (!settled && !hedgeStarted && candidates.length > 1) {
-        hedgeStarted = true;
-        launch(1, true);
-      }
-    }, HEDGE_DELAY_MS);
-  });
-
-  return winner;
+    return winner;
+  } catch (primaryErr) {
+    // Bounded single retry on the top transient candidate if within time budget
+    const elapsed = Date.now() - routerStart;
+    const retryTarget = transientCandidates[0];
+    if (retryTarget && elapsed < MAX_TOTAL_ROUTER_MS - 6000 && !parentSignal?.aborted) {
+      await new Promise((r) => setTimeout(r, 400));
+      const streamHandle = await startModelStream(retryTarget, { messages, params, apiKey, parentSignal });
+      return { ...streamHandle, hedged: true, retried: true, profile };
+    }
+    throw primaryErr;
+  }
 }

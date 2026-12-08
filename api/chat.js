@@ -29,6 +29,23 @@ function startSseStream(res, extraHeaders = {}) {
   res.flushHeaders?.();
 }
 
+function toSafeUserError(err) {
+  const msg = String(err?.message || '').toLowerCase();
+  if (msg.includes('rate') || msg.includes('429')) {
+    return 'Too many requests right now. Please wait a moment and try again.';
+  }
+  if (msg.includes('quota')) {
+    return 'Daily limit reached. Please try again tomorrow.';
+  }
+  if (msg.includes('timeout') || msg.includes('aborted')) {
+    return 'The AI took too long to respond. Please try again.';
+  }
+  if (msg.includes('api key') || msg.includes('401') || msg.includes('403')) {
+    return 'AI service is temporarily unavailable. Please try again later.';
+  }
+  return 'Could not complete your request right now. Please try again.';
+}
+
 export default async function handler(req, res) {
   const origin = req.headers['origin'];
   setCorsHeaders(res, origin);
@@ -215,16 +232,17 @@ export default async function handler(req, res) {
     }
 
     console.error('[/api/chat] Error:', err.message);
+    const safeError = toSafeUserError(err);
     if (!res.headersSent) {
       return res.status(502).json({
         success: false,
-        error: err.message || 'All AI models are currently busy or unreachable. Please retry.',
+        error: safeError,
         retryable: true,
       });
     } else if (!res.writableEnded) {
       res.write(
         `event: error\ndata: ${JSON.stringify({
-          error: err.message || 'Stream interrupted. Please retry.',
+          error: safeError,
           retryable: true,
         })}\n\n`
       );

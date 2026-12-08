@@ -37,6 +37,14 @@ const MAX_PDF_BYTES = 20 * 1024 * 1024; // 20 MB for PDFs
 const MAX_IMAGES = 5;                // max images per message
 const ATTACHMENT_ONLY_PROMPT = "Please analyze the attached image or file. If it contains text, read it and explain the important details.";
 
+function toFriendlyClientError(err, fallback = "Something went wrong. Please try again.") {
+  const raw = String(err?.message || "");
+  if (!raw || /\{|NVIDIA|function|account|http\s*\d{3}|all candidate/i.test(raw)) {
+    return fallback;
+  }
+  return raw;
+}
+
 function sourceDomain(url) {
   try {
     return new URL(url).hostname.replace(/^www\./, "");
@@ -755,7 +763,7 @@ function ChatPage({
           ...newMessages,
           {
             role: "assistant",
-            content: err?.message || "All models failed or timed out. Please try again.",
+            content: toFriendlyClientError(err, "AI could not respond right now. Please try again."),
             metadata: {
               error: true,
               retryQuestion: questionForAI,
@@ -818,7 +826,7 @@ function ChatPage({
         ...baseMessages,
         {
           role: "assistant",
-          content: err?.message || `Failed to generate ${type}.`,
+          content: toFriendlyClientError(err, `Could not generate ${type} right now. Please try again.`),
           metadata: {
             error: true,
             mediaRetry: { type, prompt },
@@ -930,7 +938,7 @@ function ChatPage({
           ...priorMessages,
           {
             role: "assistant",
-            content: err?.message || "Retry failed. Please try again.",
+            content: toFriendlyClientError(err, "Retry failed. Please try again."),
             metadata: {
               error: true,
               retryQuestion,

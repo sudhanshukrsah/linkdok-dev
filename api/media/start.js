@@ -89,12 +89,18 @@ export default async function handler(req, res) {
       });
     } catch (err) {
       console.error('[/api/media/start] Image error:', err.message);
+      const msg = String(err?.message || '').toLowerCase();
+      const safeError = msg.includes('filtered')
+        ? 'That prompt could not be processed by the image safety filter. Try rephrasing.'
+        : msg.includes('example_id')
+          ? 'Image editing is not supported on this preview tier.'
+          : 'Could not generate image right now. Please try again.';
       return res.status(502).json({
         success: false,
         jobId,
         type,
         status: 'failed',
-        error: err.message,
+        error: safeError,
         retryable: true,
         quota: { allowed: true, ...preQuota },
       });

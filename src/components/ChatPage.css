@@ -3125,3 +3125,9 @@ body.light-mode .meta-intent {
     pointer-events: auto;
   }
 }
+
+.retry-limit-note {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  font-style: italic;
+}
